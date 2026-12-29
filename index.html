@@ -112,14 +112,20 @@ if(dueDate(m,day)<=today()||data.entries.some(e=>!e.extra&&e.j===j&&month(e.date
 return dueDate(m,day)}
 function plan(b){
 let dueMonths=data.loans.map((l,j)=>month(nextDue(j)))
-let start=Math.min(...b.map((v,j)=>v?dueMonths[j]:now()+1))
+// The opening snapshot can precede the first scheduled payment by a partial month.
+let firstMonth=Math.min(...data.loans.filter(l=>l.balance).map(l=>month(l.first)),now()+1)
+let start=Math.max(now(),firstMonth)
 let months=month(data.goal)-start+1
-let pace=round(data.entries.reduce((s,e)=>s+(e.extra?e.pay:0),0)/Math.max(1,now()-month(data.start)+1))
+let extras=data.entries.filter(e=>e.extra&&month(e.date)>=firstMonth)
+let paidExtra=round(extras.reduce((sum,e)=>sum+(month(e.date)===now()?e.pay:0),0))
+let counted=Math.max(0,now()-firstMonth)+(paidExtra>0?1:0)
+let pace=counted?round(extras.reduce((s,e)=>s+e.pay,0)/counted):0
 let regular=data.loans.map((l,j)=>b[j]?round(l.pay-l.ins-l.tax):0)
 function simulate(extra,limit){
 let v=b.slice()
 for(let t=0;t<limit;t++){
-let cash=extra
+// Current balances already reflect posted principal. Only project the remainder.
+let cash=t?extra:Math.max(0,round(extra-paidExtra))
 for(let j of [0,1]){
 if(start+t<dueMonths[j])continue
 let due=round(v[j]+round(v[j]*data.loans[j].rate/1200))
@@ -128,20 +134,20 @@ for(let j of [0,1]){let p=Math.min(v[j],cash);v[j]=round(v[j]-p);cash=round(cash
 if(!v[0]&&!v[1])return t+1
 if(v[0]+v[1]>1e12)break}
 return Infinity}
-let lo=0,hi=Math.ceil((b[0]+b[1])*2)
+let lo=0,hi=Math.ceil((b[0]+b[1])*2+paidExtra)
 if(months>0)while(lo<hi){let mid=Math.floor((lo+hi)/2);if(simulate(mid,months)<=months)hi=mid;else lo=mid+1}
-return {months,pace,needed:lo,finish:simulate(pace,1200)+start-1,start}}
+return {firstMonth,counted,remaining:Math.max(0,round(lo-paidExtra)),months,pace,needed:lo,finish:simulate(pace,1200)+start-1,start}}
 const actions=()=>'<div class="actions">'+btn('＋ Extra payment','payment()')+'</div>'
 function overview(b,rows){
 let total=round(b[0]+b[1]),p=plan(b),ok=p.finish<=month(data.goal),pct=(data.value-total)*100/data.value,l=data.loans[0],i=round(b[0]*l.rate/1200),parts=[Math.min(b[0],round(l.pay-i-l.tax-l.ins)),i,l.tax,l.ins],sum=parts.reduce((a,c)=>a+c,0)
 return `<section class="hero">${$('#land').innerHTML}<div class="eyebrow">Total balance remaining</div><div class="amount">${usd(total)}</div><div class="balances">${b.map((v,j)=>`<div>${dot(j)}${names[j]}<b>${usd(v)}</b></div>`).join('')}</div></section>
-<div class="grid"><section class="card"><div class="row"><h2>Payoff goal · ${pretty(data.goal)}</h2><span class="badge ${ok||!total?'good':''}">${!total?'Paid off':ok?'On track':p.months>0?'Behind pace':'Goal passed'}</span></div>
+<div class="grid"><section class="card"><div class="row"><h2>Payoff goal · ${pretty(data.goal)}</h2><span class="badge ${ok||!total?'good':''}">${!total?'Paid off':p.months<1?'Goal passed':ok?'On track':!p.counted?'Getting started':'Behind pace'}</span></div>
 ${!total?'<p class="space">Both loans are paid off!</p>':p.months<1?'<p class="space">Choose a future payoff month in Settings.</p>':`
-<div class="space"><div><span class="big">${usd(p.needed,0)}</span> extra / month</div><p class="muted">${ok?'Your average covers the estimated target.':'Increase your current average by '+usd(round(p.needed-p.pace))+' per month.'}</p></div>
-<div class="row"><small>Average extra · ${usd(p.pace)}</small><small>Target · ${usd(p.needed,0)}</small></div>
+<div class="space"><div><span class="big">${usd(p.needed,0)}</span> extra / month</div><p class="muted">${p.start>now()?'First payment month · '+pretty(ym(p.start)):p.remaining?usd(p.remaining)+' left toward this month’s extra target.':'This month’s extra target is covered.'}</p></div>
+<div class="row"><small>Average extra · ${p.counted?usd(p.pace):'—'}</small><small>Target · ${usd(p.needed,0)}</small></div>
 <div class="bar"><div style="width:${p.needed?Math.min(100,p.pace/p.needed*100):100}%;background:#167960"></div></div>
-<div class="row space"><span>Payoff at current pace</span><b>${isFinite(p.finish)?pretty(ym(p.finish)):'Over 100 years'}</b></div>
-<details><summary>How this is calculated</summary><p>Starting ${pretty(ym(p.start))}, pay the regular amounts plus the target each month for ${p.months} months. Extras go to the mortgage first. When either loan ends, keep putting its principal and interest budget toward the other loan. Taxes and insurance stay separate.</p><p>Current pace averages all extras since ${pretty(data.start)}, including months with zero and this partial month. Estimates use fixed rates, monthly interest and scheduled payments through today. Only extra payments need to be entered. The target rounds up to whole dollars.</p></details>`}
+<div class="row space"><span>${p.counted?'Payoff at current pace':'Regular payments only'}</span><b>${isFinite(p.finish)?pretty(ym(p.finish)):'Over 100 years'}</b></div>
+<details><summary>How this is calculated</summary><p>Starting ${pretty(ym(p.start))}, pay the regular amounts plus the target each month for ${p.months} months. Extras go to the mortgage first. When either loan ends, keep putting its principal and interest budget toward the other loan. Taxes and insurance stay separate.</p><p>Pace starts in ${pretty(ym(p.firstMonth))}. Completed months count even without extras. This month counts once you log an extra. Extras already logged reduce principal immediately and count toward this month’s target. Estimates use fixed rates, monthly interest and scheduled payments through today. Only extra payments need to be entered. The target rounds up to whole dollars.</p></details>`}
 </section>
 <section class="card"><h2>Combined equity</h2><div class="row equity"><div class="ring" style="background:conic-gradient(#167960 ${Math.max(0,pct)}%,#dce8e2 0)"><div><strong class="big" style="font-size:${pct<0?20:28}px">${pct.toFixed(1)}%</strong><small>Yours</small></div></div><div class="legend"><p>${dot(0)}Your equity<b>${usd(data.value-total)}</b></p><p><i class="dot" style="background:#dce8e2"></i>Both loans · ${(100-pct).toFixed(1)}%<b>${usd(total)}</b></p></div></div>${line('Home value',usd(data.value,0))}<small>Your share is the home value minus both outstanding loans, divided by the home value.</small></section>
 <section class="card"><div class="row"><h2>Next mortgage payment</h2><b>${usd(b[0]?sum:0)}</b></div>
@@ -326,7 +332,7 @@ if(data.start>ym(now()))return toast('Tracking begins in '+pretty(data.start)+'.
 let old=data.entries[id],b=ledger(data).balances
 if(!old&&!b[j])j=1-j
 dialog.innerHTML=`<form><div class="row"><h2>${old?'Edit ':''}Extra payment</h2>${btn('Close','dialog.close()','link')}</div>
-<p class="muted">The full amount reduces principal.</p>
+<p class="muted">The full amount reduces principal on the selected date. Your regular payment date stays the same.</p>
 <label>Loan<select name="loan">${names.map((n,k)=>'<option value="'+k+'" '+(k===j?'selected':'')+'>'+n+'</option>').join('')}</select></label>
 ${field('Amount ($)','pay',old?.pay??'','number',.01)}
 ${'<div class="action">'+[100,250,500,1000].map(v=>btn(usd(v,0),'this.form.elements.pay.value='+v,'soft')).join('')+'</div>'}
